@@ -24,7 +24,7 @@ pipeline {
             steps {
                 sh '''
                     docker compose -f database/compose.yml pull db
-                    docker compose -f database/compose.yml up -d db
+                    docker compose -f database/compose.yml up -d db adminer
 
                     for i in $(seq 1 36); do
                         DB_STATUS="$(docker inspect --format '{{.State.Health.Status}}' task-manager-db 2>/dev/null || true)"
