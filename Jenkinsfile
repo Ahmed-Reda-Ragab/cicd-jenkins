@@ -23,7 +23,7 @@ pipeline {
 
         // Jenkins credential (Username with password) -> exposes NEXUS_CREDS_USR / NEXUS_CREDS_PSW.
         // Create it in the Jenkins UI with ID "nexus-docker-creds". Nothing secret lives in this repo.
-        NEXUS_CREDS = credentials('nexus-docker-creds')
+        NEXUS_CREDS = credentials('ci-user')
     }
 
     stages {
