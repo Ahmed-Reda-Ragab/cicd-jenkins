@@ -10,8 +10,8 @@ pipeline {
     }
 
     environment {
-        // This pipeline lives in a sub-folder of the repository (Script Path: part1-cicd/Jenkinsfile).
-        PROJECT_DIR = 'part1-cicd'
+        // The repository root contains app/, deploy/, and the other project directories.
+        PROJECT_DIR = '.'
 
         // Nexus Docker registry. The Docker daemon runs on the host, so "localhost:5000" is the
         // Nexus HTTP connector published on the host (Docker treats localhost registries as insecure by default).
@@ -22,7 +22,7 @@ pipeline {
         IMAGE_LATEST = "${REGISTRY}/${IMAGE_NAME}:latest"
 
         // Jenkins credential (Username with password) -> exposes NEXUS_CREDS_USR / NEXUS_CREDS_PSW.
-        // Create it in the Jenkins UI with ID "nexus-docker-creds". Nothing secret lives in this repo.
+        // Create it in the Jenkins UI with ID "ci-user". Nothing secret lives in this repo.
         NEXUS_CREDS = credentials('ci-user')
     }
 
