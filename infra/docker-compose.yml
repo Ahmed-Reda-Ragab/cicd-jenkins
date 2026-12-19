@@ -1,0 +1,54 @@
+# Infrastructure stack: Jenkins + Nexus + Nginx on one shared network.
+# Start with:  docker compose -f infra/docker-compose.yml up -d --build
+name: devops-infra
+
+services:
+  jenkins:
+    build:
+      context: ./jenkins
+    container_name: jenkins
+    # Root is used so Jenkins can talk to the host Docker socket without GID juggling.
+    # Acceptable for a local lab; see README "Security notes".
+    user: root
+    restart: unless-stopped
+    ports:
+      - "${JENKINS_HTTP_PORT:-8080}:8080"
+      - "50000:50000"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - devops-net
+
+  nexus:
+    image: sonatype/nexus3:${NEXUS_VERSION:-3.70.4}
+    container_name: nexus
+    restart: unless-stopped
+    ports:
+      - "8081:8081"   # Nexus web UI / REST API
+      - "5000:5000"   # Docker hosted registry (HTTP connector)
+    environment:
+      INSTALL4J_ADD_VM_PARAMS: "-Xms512m -Xmx1024m -XX:MaxDirectMemorySize=1024m"
+    volumes:
+      - nexus_data:/nexus-data
+    networks:
+      - devops-net
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+    networks:
+      - devops-net
+
+volumes:
+  jenkins_home:
+  nexus_data:
+
+networks:
+  devops-net:
+    name: devops-net

@@ -1,0 +1,17 @@
+{
+  "name": "devops-demo-app",
+  "version": "1.0.0",
+  "description": "Minimal Express app used for the CI/CD pipeline (Jenkins -> Nexus -> Docker Compose -> Nginx)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

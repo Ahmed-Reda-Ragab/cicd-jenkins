@@ -1,0 +1,15 @@
+# Secrets / local config
+.env
+*.pem
+*.key
+secrets/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Misc
+*.log
+.DS_Store
+.idea/
+.vscode/
