@@ -1,0 +1,143 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+
+    environment {
+        REGISTRY = 'localhost:5000'
+        IMAGE_TAG = "${env.BUILD_NUMBER}"
+        BACKEND_IMAGE = "localhost:5000/task-manager-backend:${env.BUILD_NUMBER}"
+        BACKEND_IMAGE_LATEST = 'localhost:5000/task-manager-backend:latest'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Test Backend') {
+            steps {
+                sh '''
+                    docker build --target test \
+                        -f backend/Dockerfile \
+                        -t "task-manager-backend-test:$IMAGE_TAG" \
+                        backend
+                    docker run --rm "task-manager-backend-test:$IMAGE_TAG"
+                '''
+            }
+            post {
+                always {
+                    sh 'docker image rm "task-manager-backend-test:$BUILD_NUMBER" || true'
+                }
+            }
+        }
+
+        stage('Build Backend Image') {
+            steps {
+                sh '''
+                    docker build --target runtime \
+                        -t "$BACKEND_IMAGE" -t "$BACKEND_IMAGE_LATEST" \
+                        backend
+                '''
+            }
+        }
+
+        stage('Push Backend Image') {
+            environment {
+                NEXUS_CREDS = credentials('ci-user')
+            }
+            steps {
+                sh '''
+                    echo "$NEXUS_CREDS_PSW" | docker login "$REGISTRY" \
+                        -u "$NEXUS_CREDS_USR" --password-stdin
+                    docker push "$BACKEND_IMAGE"
+                    docker push "$BACKEND_IMAGE_LATEST"
+                '''
+            }
+            post {
+                always {
+                    sh 'docker logout "$REGISTRY" || true'
+                }
+            }
+        }
+
+        stage('Deploy Backend') {
+            environment {
+                DB_DATABASE = 'appdb'
+                DB_USERNAME = 'appuser'
+                DB_PASSWORD = credentials('app-db-password')
+                NEXUS_CREDS = credentials('ci-user')
+            }
+            steps {
+                sh '''
+                    PREVIOUS_BACKEND_FILE="$WORKSPACE/.previous-backend-image.txt"
+                    if PREVIOUS_BACKEND="$(docker inspect --format '{{.Config.Image}}' task-manager-api 2>/dev/null)"; then
+                        echo "$PREVIOUS_BACKEND" > "$PREVIOUS_BACKEND_FILE"
+                    else
+                        rm -f "$PREVIOUS_BACKEND_FILE"
+                    fi
+
+                    docker rmi "$BACKEND_IMAGE" "$BACKEND_IMAGE_LATEST" || true
+                    echo "$NEXUS_CREDS_PSW" | docker login "$REGISTRY" \
+                        -u "$NEXUS_CREDS_USR" --password-stdin
+                    if ! docker compose -f backend/compose.yml pull backend; then
+                        bash backend/rollback.sh
+                        docker logout "$REGISTRY" || true
+                        exit 1
+                    fi
+                    if ! docker compose -f backend/compose.yml up -d backend; then
+                        bash backend/rollback.sh
+                        docker logout "$REGISTRY" || true
+                        exit 1
+                    fi
+                    docker logout "$REGISTRY" || true
+                '''
+            }
+        }
+
+        stage('Verify Backend') {
+            steps {
+                sh '''
+                    for i in $(seq 1 30); do
+                        if curl -fsS http://backend:8000/health | grep -q '"status":"ok"'; then
+                            echo "Backend health check passed"
+                            exit 0
+                        fi
+                        echo "Waiting for the database and API... ($i/30)"
+                        sleep 5
+                    done
+                    docker logs --tail 50 task-manager-api || true
+                    exit 1
+                '''
+            }
+            post {
+                failure {
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: 'ci-user',
+                            usernameVariable: 'NEXUS_CREDS_USR',
+                            passwordVariable: 'NEXUS_CREDS_PSW'
+                        ),
+                        string(credentialsId: 'app-db-password', variable: 'DB_PASSWORD')
+                    ]) {
+                        withEnv(['DB_DATABASE=appdb', 'DB_USERNAME=appuser']) {
+                            sh 'bash backend/rollback.sh'
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo 'Backend pipeline failed. Check the stage logs above.'
+        }
+    }
+}

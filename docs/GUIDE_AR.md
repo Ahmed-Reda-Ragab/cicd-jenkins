@@ -1,216 +1,87 @@
-# دليل التنفيذ خطوة بخطوة – Part 1 (بالعربي)
+# دليل إعداد Jenkins Pipelines للمشروع
 
-الدليل ده هو اللي تمشي عليه من الصفر لحد الـ screenshots. كل الملفات موجودة جاهزة في الـ repo، شغلك إنك تشغّلها وتظبط الإعدادات اللي بتتعمل من الـ UI.
+المشروع متقسم لثلاث خدمات مستقلة: **Database** و**Backend** و**Frontend**. لكل خدمة Jenkinsfile وCompose file منفصلين. مش مطلوب تعمل build أو تشغّل التطبيق يدويًا على جهازك؛ البناء والنشر بيتموا من Jenkins.
 
-> **مهم:** كل الأوامر في الدليل بتتنفذ من جوه فولدر `part1-cicd/` (`cd part1-cicd`)، ما عدا أوامر `git` فبتتنفذ من جذر الـ repo.
+> أوامر إعداد البنية الأساسية بتتنفذ على جهاز/VM الـCI اللي عليه Docker وJenkins. أوامر إعداد Jenkins بتتنفذ من واجهة Jenkins.
 
-> **قبل ما تبدأ:** الـ deadline بتاع التسك كان الإثنين 14 ديسمبر. ابعت للمسؤول إيميل قصير تعتذر فيه وتحدد ميعاد تسليم قريب، وسلّم Part 1 وانت بتكمل Part 2.
+## 1. تجهيز البنية الأساسية
 
----
-
-## 0. المتطلبات
-
-- Ubuntu 22.04 أو 24.04 (VM أو جهاز حقيقي): 2 CPU وRAM 4GB أو أكتر ومساحة 20GB.
-- بورتات فاضية: `80` و `8080` و `8081` و `5000` و `50000`.
-- حساب GitHub.
-
-لو بتستخدم VirtualBox/VMware اعمل الشبكة Bridged أو NAT مع port forwarding عشان تفتح الـ UI من المتصفح.
-
----
-
-## 1. تنصيب Docker
+المتطلبات: Ubuntu 22.04/24.04 وDocker Compose، والمنافذ `80`, `8080`, `8081`, `5000`, `50000`, `3306`, `8000` تكون متاحة.
 
 ```bash
 sudo bash scripts/setup-host.sh
-# اعمل logout ودخول تاني، وبعدين:
-docker --version
-docker compose version
-docker run --rm hello-world
+cp .env.example .env
 ```
 
----
-
-## 2. تجهيز الـ repo على GitHub
-
-1. اعمل repo جديد على GitHub (اسمه مثلاً `devops-assessment`)، **Public** عشان Jenkins يسحبه من غير credentials.
-2. من **جذر الـ repo** (الفولدر اللي فيه `part1-cicd` و `part2-moodle`):
-
-```bash
-git init -b main
-git add .
-git commit -m "Initial commit: CI/CD environment and pipeline"
-git remote add origin https://github.com/<USERNAME>/devops-assessment.git
-git push -u origin main
-```
-
-3. قبل الـ push اتأكد إن مفيش أسرار:
-
-```bash
-git status --short | grep -i "\.env$" || echo "no .env staged (good)"
-git grep -nEi "password|secret|token" -- . ':!*.md' ':!*.example' ':!*nexus-init.sh' ':!*install-moodle.sh' ':!*verify-moodle.sh' ':!*package-lock.json'
-```
-
-الأمر التاني المفروض يرجّع سطور `NEXUS_CREDS_PSW` في الـ Jenkinsfile بس (دي أسماء متغيرات مش باسوردات).
-
----
-
-## 3. تشغيل Jenkins و Nexus و Nginx
+عدّل `NEXUS_NEW_ADMIN_PASSWORD` و`NEXUS_CI_PASSWORD` في `.env` لقيم قوية، ثم شغّل Jenkins وNexus وNginx:
 
 ```bash
 docker compose -f infra/docker-compose.yml up -d --build
-docker compose -f infra/docker-compose.yml ps
-```
-
-أول build لـ Jenkins بياخد كام دقيقة. Nexus بياخد 2-3 دقايق يقوم، تابعه بـ:
-
-```bash
-docker logs -f nexus     # استنى لحد "Started Sonatype Nexus OSS"
-```
-
----
-
-## 4. إعداد Nexus
-
-### الطريقة (أ): بالسكريبت
-
-```bash
-cp .env.example .env
-nano .env                 # غيّر الباسوردين
 set -a; source .env; set +a
 bash scripts/nexus-init.sh
 ```
 
-السكريبت بيغيّر باسورد الـ admin، ويفعّل Docker Bearer Token Realm، ويعمل الـ repo `docker-hosted` على بورت 5000، ويعمل user اسمه `jenkins-ci` بصلاحيات على الـ repo ده بس.
+السكريبت بيجهّز Registry اسمه `docker-hosted` على `localhost:5000` ومستخدم Nexus اسمه `jenkins-ci`. لا ترفع `.env` إلى GitHub.
 
-### الطريقة (ب): من الـ UI (لو السكريبت فشل)
+## 2. إضافة Jenkins Credentials
 
-1. افتح `http://localhost:8081`.
-2. الباسورد الأولي:
-   ```bash
-   docker exec nexus cat /nexus-data/admin.password
-   ```
-3. سجّل دخول بـ `admin` وكمّل الـ wizard وغيّر الباسورد.
-4. **Settings (الترس) ← Security ← Realms**: انقل **Docker Bearer Token Realm** لعمود Active واعمل Save.
-5. **Repository ← Repositories ← Create repository ← docker (hosted)**:
-   - Name: `docker-hosted`
-   - فعّل **HTTP** واكتب البورت `5000`
-   - **Allow redeploy** في Deployment policy (عشان tag الـ `latest`)
-   - Create repository.
-6. (اختياري لكن أحسن) **Security ← Users ← Create local user**: اعمل `jenkins-ci` وادّيله role فيه صلاحيات الـ repo ده. أو استخدم `admin` لو مستعجل.
-
-### اختبار سريع
+افتح Jenkins على `http://localhost:8080`، وخد كلمة المرور الأولية بالأمر:
 
 ```bash
-docker login localhost:5000 -u jenkins-ci      # هيطلب الباسورد
+docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 ```
 
-لازم يرد `Login Succeeded`.
+بعد الإعداد الأولي، أضف القيم دي في **Manage Jenkins → Credentials → Global**:
 
-> لو بتستخدم عنوان غير `localhost` للـ registry (زي IP الـ VM)، لازم تضيفه في `/etc/docker/daemon.json`:
-> ```json
-> { "insecure-registries": ["192.168.1.50:5000"] }
-> ```
-> وبعدين `sudo systemctl restart docker`، وتغيّر `REGISTRY` في الـ Jenkinsfile و `REGISTRY` في compose.
+| النوع | ID | القيمة |
+|---|---|---|
+| Username with password | `ci-user` | اسم المستخدم `jenkins-ci` وكلمة مرور Nexus |
+| Secret text | `app-db-password` | كلمة مرور مستخدم التطبيق في MySQL |
+| Secret text | `mysql-root-password` | كلمة مرور root في MySQL |
 
----
+استخدم قيم hex عشوائية وثابتة لكلمتي مرور قاعدة البيانات (مثل `openssl rand -hex 24`)؛ الـvolume دائم، وتغيير Jenkins Credential وحده لا يغيّر كلمة المرور المسجلة داخل MySQL.
 
-## 5. إعداد Jenkins
+## 3. إنشاء 3 Jenkins jobs مستقلة
 
-1. الباسورد الأولي:
-   ```bash
-   docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
-   ```
-2. افتح `http://localhost:8080` ← الصق الباسورد ← **Install suggested plugins** ← اعمل admin user.
-3. **Manage Jenkins ← Credentials ← System ← Global credentials ← Add Credentials**:
-   - Kind: **Username with password**
-   - Username: `jenkins-ci`
-   - Password: باسورد الـ Nexus user
-   - ID: **`nexus-docker-creds`** (لازم نفس الاسم بالظبط)
-4. **New Item** ← اسم `demo-app-pipeline` ← **Pipeline** ← OK.
-5. في Pipeline:
-   - Definition: **Pipeline script from SCM**
-   - SCM: **Git**
-   - Repository URL: `https://github.com/<USERNAME>/devops-assessment.git`
-   - Branch: `*/main`
-   - Script Path: **`part1-cicd/Jenkinsfile`** (الـ Jenkinsfile جوه الفولدر مش في الجذر)
-6. Save ← **Build Now**.
+أنشئ ثلاثة عناصر من نوع **Pipeline**. في كل عنصر اختَر **Pipeline script from SCM** واستخدم نفس Repository URL والفرع، مع Script Path مختلف:
 
-لو الـ stage view مش ظاهر: ثبّت plugin اسمه **Pipeline: Stage View** من Manage Jenkins ← Plugins.
+| اسم الـJob | Script Path | الترتيب |
+|---|---|---|
+| `task-manager-database` | `database/Jenkinsfile` | الأول |
+| `task-manager-backend` | `backend/Jenkinsfile` | بعد قاعدة البيانات |
+| `task-manager-frontend` | `frontend/Jenkinsfile` | بعد الـBackend |
 
----
+إعدادات SCM:
 
-## 6. اتأكد إن كل حاجة شغالة
+- Repository URL: `https://github.com/Ahmed-Reda-Ragab/cicd-jenkins.git`.
+- Branch: `*/master` (أو اسم الفرع الفعلي عندك).
+- Script Path: حسب الجدول.
 
-```bash
-curl http://localhost/health        # {"status":"UP","version":"1",...}
-curl http://localhost/api/info
-docker ps                           # لازم تشوف jenkins, nexus, nginx, demo-app
-```
+استخدم `https://github.com/Ahmed-Reda-Ragab/cicd-jenkins.git` كرابط الريبو، وعطّل الـJob القديم اللي كان بيستخدم `Jenkinsfile` من الجذر. لو الـinfra شغالة بالإعداد القديم، حدّث نسخة الريبو على Docker host واعمل reload للـNginx بـ`docker exec nginx nginx -s reload`. احفظ الـJobs الجديدة، وبعدها شغّلهم بالترتيب من **Build Now**. كل Job مستقل؛ قاعدة البيانات تستخدم `mysql:8.0` الرسمية ولا تبني صورة مخصصة. الـDatabase Pipeline تطبّق `database/init.sql` بطريقة قابلة لإعادة التشغيل.
 
-افتح `http://localhost/` في المتصفح: هتلاقي الصفحة وعليها رقم الـ build.
+## 4. التحقق من النشر
 
-اثبت إن الـ image جاية من Nexus: افتح Nexus ← **Browse ← docker-hosted** وهتلاقي `devops-demo-app` بالـ tags. وفي لوج الـ Deploy stage هتلاقي `docker compose pull` بيسحب من `localhost:5000`.
+- الواجهة: `http://localhost/`
+- الـAPI: `http://localhost:8000/`
+- Swagger: `http://localhost:8000/docs`
+- MySQL: `localhost:3306`
+- فحص صحة الـAPI: `curl http://localhost:8000/health`
 
-جرّب كمان build تاني (غيّر سطر في `part1-cicd/app/server.js` واعمل push وBuild Now) وشوف رقم الـ version اتغيّر في الصفحة. ده بيثبت إن الـ CI/CD شغال فعلاً.
+Nginx يوجّه `/` للـFrontend و`/api/` و`/health` للـBackend. الـAPI وقاعدة البيانات مربوطان على `127.0.0.1` في المضيف.
 
----
+## ليه فحص الـAPI بيتصل بقاعدة البيانات؟
 
-## 7. الـ Screenshots المطلوبة
+الـBuild والـunit tests مش محتاجين MySQL؛ الاختبارات بتستخدم إعدادات وهمية، وCredentials قاعدة البيانات موجودة فقط في مراحل النشر والاسترجاع.  
+`/health/live` بيتأكد إن عملية الـAPI شغالة من غير اتصال بقاعدة البيانات، وده اللي بيستخدمه Docker. أما `/health` فهو readiness check وينفّذ `SELECT 1` على MySQL. Jenkins بيناديه بعد النشر عشان يتأكد إن التطبيق وقاعدة البيانات شغالين مع بعض؛ ده متوقع ومفيد، لكنه مش جزء من Build الـimage.
 
-احفظهم في `part1-cicd/docs/screenshots/` (الأول لحد التالت)، وصورة الـ Moodle في `part2-moodle/docs/screenshots/`:
-
-| الملف | اللقطة |
-|---|---|
-| `01-jenkins-pipeline-success.png` | Stage View وكل الـ stages خضرا (أو Blue Ocean / Console Output في آخره `Finished: SUCCESS`) |
-| `02-nexus-docker-image.png` | Nexus ← Browse ← docker-hosted وظاهر الـ image والـ tags |
-| `03-app-via-nginx.png` | المتصفح على `http://localhost/` (خلي شريط العنوان ظاهر) |
-| `part2-moodle/docs/screenshots/04-moodle-dashboard.png` | Part 2 |
-
-ظبّط الـ screenshots بحيث ماتظهرش فيها باسوردات.
-
----
-
-## 8. التسليم
-
-```bash
-git add part1-cicd/docs/screenshots
-git commit -m "Add screenshots"
-git push
-```
-
-قبل ما تبعت اللينك:
-
-- [ ] الـ repo Public ويفتح من متصفح تاني.
-- [ ] `git ls-files | grep -E "^\.env$"` ما يرجّعش حاجة.
-- [ ] مفيش باسوردات في الـ README أو الـ screenshots.
-- [ ] الـ README فيه خطوات التشغيل (موجود).
-- [ ] اللينك + الـ screenshots جاهزين، ولو الـ Moodle لسه، قول إنه جاي في commit تاني.
-
----
-
-## 9. مشاكل شائعة
+## مشاكل شائعة
 
 | المشكلة | الحل |
 |---|---|
-| `permission denied` على `docker.sock` | تأكد إن `user: root` موجود في خدمة jenkins وإنك عملت `up -d` بعد التعديل |
-| `docker: command not found` جوه Jenkins | الـ image اتبنت من غير Docker CLI: `docker compose -f infra/docker-compose.yml build --no-cache jenkins` |
-| `unauthorized` في `docker login` | الـ Realm مش متفعّل، أو الباسورد/اسم الـ credential غلط |
-| `connection refused` على `:5000` | الـ HTTP connector على الـ repo مش متظبط، أو Nexus لسه بيقوم |
-| `http: server gave HTTP response to HTTPS client` | العنوان مش `localhost`، ضيفه في `insecure-registries` |
-| Jenkins مش لاقي الـ credential | الـ ID لازم يكون `nexus-docker-creds` بالظبط |
-| Nginx بيرجّع 502 | التطبيق لسه ما اتعملوش deploy أو واقع: `docker logs demo-app` |
-| `network devops-net not found` في Deploy | شغّل الـ infra الأول (`infra/docker-compose.yml`) عشان هو اللي بيعمل الشبكة |
-| الـ Verify بيفشل بعد الـ Deploy | شوف `docker logs demo-app` و `docker inspect demo-app --format '{{.State.Health.Status}}'` |
-| بورت 80 أو 8080 مشغول | وقّف الخدمة اللي ماسكاه (مثلاً `sudo systemctl stop apache2 nginx`) |
+| `permission denied` على `docker.sock` | تأكد إن Jenkins يعمل كمستخدم root وإن `/var/run/docker.sock` معمول له mount |
+| `unauthorized` أثناء push/pull | راجع Docker Bearer Token Realm وCredential `ci-user` في Jenkins |
+| `network devops-net not found` | شغّل `infra/docker-compose.yml` على جهاز الـCI أولًا |
+| Backend health check بيفشل | شغّل Database Pipeline أولًا، وراجع Logs `task-manager-db` |
+| Nginx بيرجع 502 | تأكد إن Backend وFrontend jobs نجحوا وإن الحاويتين شغالتين |
+| `Database unavailable` | راجع ثبات `app-db-password` و`mysql-root-password` وحالة MySQL |
 
----
-
-## 10. نقاط تشرحها في الـ interview
-
-- **ليه `docker.sock`؟** عشان Jenkins يشغّل أوامر Docker على الـ daemon بتاع الـ host. ميزته بساطة، وعيبه صلاحيات عالية (أي حد يشغّل job يتحكم في الـ host)، وده كويس للـ lab بس.
-- **ليه `localhost:5000`؟** الـ daemon على الـ host، وDocker بيعتبر registries على localhost insecure تلقائي، فمش محتاجين TLS.
-- **ليه بنمسح الـ image المحلية قبل الـ Deploy؟** عشان نثبت إن النشر بيتم من Nexus مش من build محلي.
-- **ليه `credentials()`؟** الأسرار بتتخزن في Jenkins مش في الـ repo، وبتتخبّى في اللوج.
-- **ليه `resolver` في Nginx؟** عشان Nginx يقوم حتى لو التطبيق لسه ما اتعملوش deploy.
-- **ليه شبكة `devops-net`؟** عشان Jenkins وNginx والتطبيق يتكلموا بالأسماء.
-- **التحسينات الممكنة:** HTTPS على Nginx وNexus، GitHub webhook بدل Build Now، scan للـ image بـ Trivy، rollback للـ tag السابق، وJenkins agents بدل تشغيل الـ build على الـ controller.

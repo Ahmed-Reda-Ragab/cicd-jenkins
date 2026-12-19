@@ -8,8 +8,18 @@ secrets/
 node_modules/
 npm-debug.log*
 
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
 # Misc
 *.log
+.previous-*-image.txt
 .DS_Store
 .idea/
 .vscode/

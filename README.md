@@ -1,130 +1,109 @@
-# DevOps Technical Assessment – Part 1: Environment & CI/CD
+# Task Manager CI/CD
 
-A local DevOps environment where **Jenkins** builds a Node.js (Express) application, pushes the Docker image to a **Nexus** registry, deploys it with **Docker Compose** by pulling the image back from Nexus, and exposes it through an **Nginx** reverse proxy.
+This repository contains three separately deployed projects: a FastAPI backend, a static frontend, and a MySQL database. Each has its own Jenkinsfile and Compose definition. The backend and frontend images are pushed to Nexus; the database uses the official MySQL image. Nginx serves the frontend and proxies API requests.
 
-## Architecture
+## Service URLs
 
-```
-                        ┌────────────────────────── Docker host (Ubuntu) ──────────────────────────┐
- Browser ── :80 ──────► │  nginx ──► demo-app:3000   (deployed from Nexus by the pipeline)          │
-                        │                                                                           │
- Browser ── :8080 ────► │  jenkins ──(docker.sock)──► host Docker daemon ──► push/pull ──► nexus:5000│
- Browser ── :8081 ────► │  nexus  (UI :8081, Docker registry :5000)                                  │
-                        └─────────────── all containers share the Docker network "devops-net" ──────┘
-```
+- Frontend: `http://localhost/`
+- API: `http://localhost:8000/`
+- API docs: `http://localhost:8000/docs`
+- MySQL: `localhost:3306`
+- Jenkins: `http://localhost:8080`
+- Nexus: `http://localhost:8081` (registry: `localhost:5000`)
 
-Pipeline flow: `GitHub → Jenkins → build + test → docker build → docker push (Nexus) → compose pull + up → curl via Nginx`
+## Repository layout
 
-## Repository structure
-
-```
+```text
 .
-├── Jenkinsfile                    # Declarative pipeline (6 stages)
-├── app/                           # Sample Express application
-│   ├── server.js                  #   routes: /, /health, /api/info
-│   ├── package.json / package-lock.json
-│   ├── test/app.test.js           #   unit tests (node:test)
-│   ├── Dockerfile                 #   production image (node:20-alpine, non-root)
-│   └── .dockerignore
-├── deploy/
-│   └── docker-compose.yml         # Application stack – image pulled from Nexus
+├── backend/
+│   ├── Jenkinsfile              # Test, build, push, deploy, verify API
+│   ├── compose.yml              # API service
+│   ├── Dockerfile               # Python 3.12 API and test targets
+│   └── app/, tests/, alembic/   # API source, tests, and migrations
+├── frontend/
+│   ├── Jenkinsfile              # Build, push, deploy, verify UI
+│   ├── compose.yml              # Frontend service
+│   └── Dockerfile               # Static UI image
+├── database/
+│   ├── Jenkinsfile              # Deploy official MySQL and apply schema
+│   ├── compose.yml              # MySQL service and persistent volume
+│   └── init.sql                 # Schema and idempotent sample data
 ├── infra/
-│   ├── docker-compose.yml         # Jenkins + Nexus + Nginx
-│   ├── jenkins/Dockerfile         # Jenkins LTS + Docker CLI + Compose + Node.js
-│   └── nginx/conf.d/app.conf      # Reverse proxy config
-├── scripts/
-│   ├── setup-host.sh              # Installs Docker + Compose on Ubuntu
-│   └── nexus-init.sh              # Optional: configures Nexus through its REST API
-├── docs/
-│   ├── GUIDE_AR.md                # Step-by-step guide (Arabic)
-│   ├── SCRIPTS_LINE_BY_LINE_AR.md # Line-by-line script explanations (Arabic)
-│   └── screenshots/               # Evidence screenshots
-├── .env.example                   # Variable names only – no secrets
-└── .gitignore
+│   ├── docker-compose.yml       # Jenkins, Nexus, Nginx, shared network
+│   └── nginx/conf.d/app.conf    # Routes UI and API
+└── scripts/                     # Host setup and Nexus initialization
 ```
 
-## Prerequisites
+## Jenkins pipelines
 
-- Ubuntu 22.04/24.04 (VM or bare metal), 2+ CPU cores, 4 GB RAM or more, 20 GB free disk
-- Ports free on the host: `80`, `8080`, `8081`, `5000`, `50000`
-- A public GitHub repository containing this whole project (Jenkins checks the code out from it)
-- All commands below are run from inside the `part1-cicd/` folder
+Create three separate Jenkins Pipeline jobs. Each uses **Pipeline script from SCM**, the same Git repository (`https://github.com/Ahmed-Reda-Ragab/cicd-jenkins.git`) and branch `*/master`, but a different Script Path. Disable the old job that used the root-level `Jenkinsfile`.
 
-## Quick start
+| Job | Script Path | Purpose |
+|---|---|---|
+| `task-manager-database` | `database/Jenkinsfile` | Start MySQL and apply the schema/sample data |
+| `task-manager-backend` | `backend/Jenkinsfile` | Run backend tests, publish the API image, deploy and verify it |
+| `task-manager-frontend` | `frontend/Jenkinsfile` | Publish and deploy the frontend image, then verify it through Nginx |
+
+Run the database job first, then the backend and frontend jobs. The database job uses the official `mysql:8.0` image; it does not build or push a custom database image. `database/init.sql` is sent to MySQL by that job and is safe to apply more than once.
+
+### Jenkins credentials
+
+Add these credentials under **Manage Jenkins → Credentials → Global**:
+
+| Kind | ID | Value |
+|---|---|---|
+| Username with password | `ci-user` | Nexus user `jenkins-ci` and its password |
+| Secret text | `app-db-password` | Stable MySQL application-user password |
+| Secret text | `mysql-root-password` | Stable MySQL root password |
+
+Keep the two database credentials stable. The MySQL data volume persists across pipeline runs, and changing a Jenkins credential alone does not change the password already stored in MySQL.
+Use random hex-only passwords (for example, generate them with `openssl rand -hex 24`) because the backend builds its MySQL connection URL from the credential.
+
+## Infrastructure setup
+
+Use Ubuntu 22.04/24.04 with Docker and Docker Compose. Ports `80`, `8080`, `8081`, `3306`, `5000`, `50000`, and `8000` must be available.
 
 ```bash
-# 1. Install Docker (skip if already installed), then re-login
 sudo bash scripts/setup-host.sh
-
-# 2. Start Jenkins, Nexus and Nginx
-docker compose -f infra/docker-compose.yml up -d --build
-
-# 3. Configure Nexus (UI steps in docs/GUIDE_AR.md, or use the script)
-cp .env.example .env        # edit the two passwords, then:
-set -a; source .env; set +a
-bash scripts/nexus-init.sh
-
-# 4. Jenkins: unlock, install suggested plugins, add the credential, create the pipeline job
-docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+cp .env.example .env
 ```
 
-Jenkins one-time setup:
+Set `NEXUS_NEW_ADMIN_PASSWORD` and `NEXUS_CI_PASSWORD` in the ignored `.env` file, then start the CI infrastructure and configure Nexus:
 
-1. Open `http://localhost:8080`, paste the initial admin password, install the suggested plugins, create an admin user.
-2. **Manage Jenkins → Credentials → Global → Add Credentials**: kind *Username with password*, username `jenkins-ci`, the password you set for Nexus, **ID `nexus-docker-creds`**.
-3. **New Item → Pipeline** → *Pipeline script from SCM* → Git → your repository URL → branch `*/main` → script path `part1-cicd/Jenkinsfile` → Save → **Build Now**.
+```bash
+docker compose -f infra/docker-compose.yml up -d --build
+set -a; source .env; set +a
+bash scripts/nexus-init.sh
+```
 
-Then open `http://localhost/` – the application is served through Nginx.
+The infrastructure Compose project creates the shared `devops-net` network used by all three services. Jenkins mounts the host Docker socket, so Jenkins jobs build/pull and deploy through the host Docker daemon.
+If the infrastructure is already running with the previous Nginx config, update the infra checkout on that Docker host and reload Nginx with `docker exec nginx nginx -s reload` before running the component jobs.
 
-## Pipeline stages
+## Request routing
 
-| # | Stage | What it does |
-|---|-------|--------------|
-| 1 | Checkout Source Code | `checkout scm` from GitHub |
-| 2 | Build Application | `npm ci` and `npm test` in `app/` |
-| 3 | Build Docker Image | Tags `localhost:5000/devops-demo-app:<BUILD_NUMBER>` and `:latest` |
-| 4 | Push Docker Image to Nexus | `docker login` with Jenkins credentials, then `docker push` |
-| 5 | Deploy Application | Removes the local tags, then `docker compose pull && up -d` so the image can only come from Nexus |
-| 6 | Verify Deployment | Polls `http://nginx/health` (Jenkins → Nginx → app) and fails the build if it is not `UP` |
+- `http://localhost/` is proxied to the frontend.
+- `/api/`, `/health`, `/docs`, and `/openapi.json` are proxied to the backend.
+- The backend is also published on `127.0.0.1:8000`; MySQL is published on `127.0.0.1:3306`.
 
-## Design notes
+The frontend and backend pipelines publish build-number and `latest` tags to the Nexus `docker-hosted` repository. The frontend calls the API through the same-origin `/api` route.
 
-- **Docker-outside-of-Docker**: Jenkins mounts the host's `/var/run/docker.sock`; builds, pushes and deployments run on the host daemon. That is why the registry address is `localhost:5000` (a registry on `localhost` is treated as insecure/HTTP by Docker without extra configuration). For a non-localhost address, add it to `insecure-registries` in `/etc/docker/daemon.json`.
-- **Shared network `devops-net`** is created by `infra/docker-compose.yml`; the app stack joins it as an external network so Nginx resolves `demo-app` by name.
-- **Nginx starts before the first deployment**: the upstream is resolved at request time (`resolver 127.0.0.11` + variable in `proxy_pass`), so Nginx returns 502 until the app exists instead of crashing.
-- **Image tags** use the build number for traceability; `latest` is also pushed.
+### Database checks
+
+The backend build and unit tests do not connect to MySQL. Test settings use dummy values and the DB password is only bound to deployment/recovery stages. At runtime, `/health/live` checks only that the API process responds; `/health` is a readiness check that runs `SELECT 1` against MySQL. Jenkins calls `/health` after deployment, so that database access is intentional.
 
 ## Security notes
 
-- No credentials are stored in the repository. Nexus credentials live in Jenkins Credentials (`nexus-docker-creds`) and are used only through `credentials()` / `--password-stdin`. `.env` is git-ignored; `.env.example` holds placeholders only.
-- Jenkins uses a dedicated Nexus user (`jenkins-ci`) limited to the `docker-hosted` repository.
-- Lab trade-off: the Jenkins container runs as root to access the Docker socket. Anyone who can run Jenkins jobs can control the host Docker daemon, so do not expose this setup publicly.
-
-## Using a different application
-
-The pipeline is application-agnostic. To use another GitHub project, replace the contents of `app/` and adjust:
-
-- the `Dockerfile` (build and start commands, exposed port),
-- the `Build Application` stage in the `Jenkinsfile` (paths are relative to `PROJECT_DIR`) (e.g. `mvn package`, `pip install`),
-- the port in `deploy/docker-compose.yml` and `infra/nginx/conf.d/app.conf`,
-- the health-check path used by the `Verify Deployment` stage.
-
-## Evidence (screenshots)
-
-Stored in `docs/screenshots/`:
-
-1. `01-jenkins-pipeline-success.png` – all stages green
-2. `02-nexus-docker-image.png` – the image and tags in `docker-hosted`
-3. `03-app-via-nginx.png` – application in the browser at `http://localhost/`
-
-(The Moodle screenshot belongs to Part 2: see `../part2-moodle/`.)
+- Do not commit `.env` or database passwords. Jenkins secrets are supplied via Credentials.
+- The API and database host ports bind to loopback; the frontend is reached through Nginx on port 80.
+- Anyone who can run Jenkins jobs can control the Docker host through its mounted socket. Keep this lab private and access-controlled.
 
 ## Troubleshooting
 
-| Symptom | Fix |
-|---------|-----|
-| `permission denied ... docker.sock` in Jenkins | Make sure the Jenkins service has `user: root` and the socket is mounted (`docker compose -f infra/docker-compose.yml up -d`) |
-| `unauthorized` on `docker login` | Enable the *Docker Bearer Token* realm in Nexus and re-check the credential ID/password |
-| `connection refused` on `localhost:5000` | The Docker connector (HTTP, port 5000) is not set on the `docker-hosted` repository, or Nexus is still starting |
-| Nginx `502 Bad Gateway` | The app is not deployed yet or failed its health check: `docker logs demo-app` |
-| Nexus takes minutes to start | Normal on first run; watch `docker logs -f nexus` for "Started Sonatype Nexus" |
+| Symptom | Check |
+|---|---|
+| `permission denied ... docker.sock` | Jenkins must run as root with `/var/run/docker.sock` mounted |
+| `unauthorized` during image push/pull | Verify Nexus Docker Bearer Token Realm and the `ci-user` credential |
+| `network devops-net not found` | Start `infra/docker-compose.yml` before the component pipelines |
+| Backend health check fails | Run the database pipeline first; check `task-manager-db` and `task-manager-api` logs |
+| Nginx returns 502 | Check that the backend and frontend jobs completed and the containers are healthy |
+| Database password errors | Keep the Jenkins credentials consistent with the existing MySQL volume |

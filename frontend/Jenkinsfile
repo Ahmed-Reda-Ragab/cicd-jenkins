@@ -1,0 +1,118 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+
+    environment {
+        REGISTRY = 'localhost:5000'
+        IMAGE_TAG = "${env.BUILD_NUMBER}"
+        FRONTEND_IMAGE = "localhost:5000/task-manager-frontend:${env.BUILD_NUMBER}"
+        FRONTEND_IMAGE_LATEST = 'localhost:5000/task-manager-frontend:latest'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build Frontend Image') {
+            steps {
+                sh '''
+                    docker build \
+                        -t "$FRONTEND_IMAGE" -t "$FRONTEND_IMAGE_LATEST" \
+                        frontend
+                '''
+            }
+        }
+
+        stage('Push Frontend Image') {
+            environment {
+                NEXUS_CREDS = credentials('ci-user')
+            }
+            steps {
+                sh '''
+                    echo "$NEXUS_CREDS_PSW" | docker login "$REGISTRY" \
+                        -u "$NEXUS_CREDS_USR" --password-stdin
+                    docker push "$FRONTEND_IMAGE"
+                    docker push "$FRONTEND_IMAGE_LATEST"
+                '''
+            }
+            post {
+                always {
+                    sh 'docker logout "$REGISTRY" || true'
+                }
+            }
+        }
+
+        stage('Deploy Frontend') {
+            environment {
+                NEXUS_CREDS = credentials('ci-user')
+            }
+            steps {
+                sh '''
+                    PREVIOUS_FRONTEND_FILE="$WORKSPACE/.previous-frontend-image.txt"
+                    if PREVIOUS_FRONTEND="$(docker inspect --format '{{.Config.Image}}' task-manager-frontend 2>/dev/null)"; then
+                        echo "$PREVIOUS_FRONTEND" > "$PREVIOUS_FRONTEND_FILE"
+                    else
+                        rm -f "$PREVIOUS_FRONTEND_FILE"
+                    fi
+
+                    docker rmi "$FRONTEND_IMAGE" "$FRONTEND_IMAGE_LATEST" || true
+                    echo "$NEXUS_CREDS_PSW" | docker login "$REGISTRY" \
+                        -u "$NEXUS_CREDS_USR" --password-stdin
+                    if ! docker compose -f frontend/compose.yml pull frontend; then
+                        bash frontend/rollback.sh
+                        docker logout "$REGISTRY" || true
+                        exit 1
+                    fi
+                    if ! docker compose -f frontend/compose.yml up -d frontend; then
+                        bash frontend/rollback.sh
+                        docker logout "$REGISTRY" || true
+                        exit 1
+                    fi
+                    docker logout "$REGISTRY" || true
+                '''
+            }
+        }
+
+        stage('Verify Frontend') {
+            steps {
+                sh '''
+                    for i in $(seq 1 20); do
+                        if curl -fsS http://nginx/ | grep -q '<title>Task Manager</title>'; then
+                            echo "Frontend is reachable through Nginx"
+                            exit 0
+                        fi
+                        echo "Waiting for the frontend... ($i/20)"
+                        sleep 3
+                    done
+                    docker logs --tail 50 task-manager-frontend || true
+                    exit 1
+                '''
+            }
+            post {
+                failure {
+                    withCredentials([usernamePassword(
+                        credentialsId: 'ci-user',
+                        usernameVariable: 'NEXUS_CREDS_USR',
+                        passwordVariable: 'NEXUS_CREDS_PSW'
+                    )]) {
+                        sh 'bash frontend/rollback.sh'
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo 'Frontend pipeline failed. Check the stage logs above.'
+        }
+    }
+}

@@ -1,0 +1,33 @@
+name: task-manager-backend
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:-localhost:5000/task-manager-backend:latest}
+    container_name: task-manager-api
+    restart: unless-stopped
+    pull_policy: always
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_DATABASE: ${DB_DATABASE:-appdb}
+      DB_USERNAME: ${DB_USERNAME:-appuser}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health/live', timeout=3).status == 200 else 1)"
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - devops-net
+
+networks:
+  devops-net:
+    name: devops-net
+    external: true

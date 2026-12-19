@@ -1,0 +1,64 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Deploy MySQL') {
+            environment {
+                DB_DATABASE = 'appdb'
+                DB_USERNAME = 'appuser'
+                DB_PASSWORD = credentials('app-db-password')
+                MYSQL_ROOT_PASSWORD = credentials('mysql-root-password')
+            }
+            steps {
+                sh '''
+                    docker compose -f database/compose.yml pull db
+                    docker compose -f database/compose.yml up -d db
+
+                    for i in $(seq 1 36); do
+                        DB_STATUS="$(docker inspect --format '{{.State.Health.Status}}' task-manager-db 2>/dev/null || true)"
+                        if [[ "$DB_STATUS" == "healthy" ]]; then
+                            break
+                        fi
+                        if [[ "$DB_STATUS" == "unhealthy" ]]; then
+                            docker logs --tail 50 task-manager-db || true
+                            echo "MySQL health check failed" >&2
+                            exit 1
+                        fi
+                        echo "Waiting for MySQL... ($i/36)"
+                        sleep 5
+                    done
+
+                    DB_STATUS="$(docker inspect --format '{{.State.Health.Status}}' task-manager-db 2>/dev/null || true)"
+                    if [[ "$DB_STATUS" != "healthy" ]]; then
+                        docker logs --tail 50 task-manager-db || true
+                        echo "MySQL did not become healthy" >&2
+                        exit 1
+                    fi
+
+                    docker exec -i task-manager-db \
+                        sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
+                        < database/init.sql
+                    echo "MySQL is healthy and the schema/seed data is applied."
+                '''
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo 'Database pipeline failed. Check the stage logs above.'
+        }
+    }
+}
